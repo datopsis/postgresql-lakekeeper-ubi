@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refresh both native UBI RPM locks for glibc and OpenSSL security fixes,
+  together with available dbus, expat, krb5, zstd and systemd updates;
+  preserve the committed base pins and PostgreSQL packages.
+
 - Update PostgreSQL to **18.7** with native PGDG RHEL 9.9 locks (amd64
   `18.7-1PGDG.rhel9.9`, arm64 `18.7-2PGDG.rhel9.9`) and refreshed UBI closure.
 - PostgreSQL [18.7 release notes](https://www.postgresql.org/docs/release/18.7/)
