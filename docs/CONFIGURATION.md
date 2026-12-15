@@ -5,6 +5,8 @@
 | POSTGRES_USER | Initial superuser, default postgres; reject line breaks |
 | POSTGRES_DB | Initial database, defaults to POSTGRES_USER when unset or empty; rejects line breaks and template0/template1 |
 | POSTGRES_PASSWORD / POSTGRES_PASSWORD_FILE | Exactly one operator-supplied bootstrap credential; required for empty data only |
+| POSTGRESQL_CRYPTO_PROFILE | `hybrid-pq` (default) or `classical-compat`; empty/unknown/`cnsa2` fail startup |
+| POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS | `false` (default); `true` only for a separate outside-only instance, never internal traffic |
 | PGDATA | Default /var/lib/pgsql/data, inside the explicit writable volume |
 | POSTGRESQL_CONFIG_FILE | Optional protected regular configuration file |
 | POSTGRESQL_TLS_CERT_FILE / POSTGRESQL_TLS_KEY_FILE | Both required together; protected regular PEM files mounted read-only |
@@ -39,7 +41,7 @@ server DNS name in SAN and its private key read-only, and set both TLS variables
 Add these options to the hardened run command in README. Set the key ownership
 and modes to the secret rules above and the certificate to 0444. Clients must
 use `sslmode=verify-full`, a trusted CA and the certificate's DNS name. The server
-enforces TLS 1.2 through 1.3 and hostssl SCRAM rules; plaintext TCP is rejected.
+enforces TLS 1.3 with profile-selected groups/suites and hostssl SCRAM rules; plaintext TCP is rejected.
 Rotate mounted files and reload PostgreSQL with pg_reload_conf(), validating
 clients before retiring the old certificate. Client-certificate mapping is not
 part of this profile.
@@ -77,8 +79,9 @@ only for image qualification; applications need a separately provisioned role.
 `tests/tls.sh` uses the real image's `psql`/libpq in a separate container with
 this URL shape. It is not evidence for Lakekeeper's SQLx migration/serving pools;
 those belong to plan item 4 and the integration gate. See [CI](CI.md) for the
-per-architecture evidence contract. No PostgreSQL binary, entrypoint default,
-extension allowance or sibling repository is changed by this qualification.
+per-architecture evidence contract. The original Phase A qualification preserved defaults. PQ Step 1 now changes
+the TLS defaults through [named crypto profiles](CRYPTO-PROFILES.md); extension
+allowances and the sibling repository remain unchanged.
 
 For Phase A, the owner explicitly allows plaintext on the inherited
 container-local `/tmp` Unix socket. Keep its tmpfs private and control exec access;

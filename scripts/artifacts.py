@@ -353,7 +353,9 @@ def download(url: str, output: Path, expected_size: int | None, expected_sha256:
             return
         except (OSError, urllib.error.URLError, LockError) as exc:
             temporary.unlink(missing_ok=True)
-            if attempt == 2 or isinstance(exc, LockError):
+            if (attempt == 2 or isinstance(exc, LockError)
+                    or (isinstance(exc, urllib.error.HTTPError)
+                        and exc.code != 429 and not 500 <= exc.code <= 599)):
                 raise
             time.sleep(2**attempt)
 

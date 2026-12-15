@@ -184,6 +184,9 @@ if test "${1:-}" = postgres; then
     # Supported by the UBI /bin/sh; POSIX leaves ulimit options unspecified.
     # shellcheck disable=SC3045
     ulimit -c 0 || fatal "cannot disable core dumps"
+    # shellcheck source=container/crypto-profile.sh
+    . /usr/local/share/postgresql/crypto-profile.sh
+    resolve_crypto_profile /usr/local/share/postgresql/crypto-profiles.conf
     reject_line_breaks "${POSTGRES_USER}" POSTGRES_USER
     configure_arbitrary_uid
     test ! -L "${PGDATA}" || fatal "PGDATA must not be a symbolic link"
@@ -219,8 +222,12 @@ if test "${1:-}" = postgres; then
             -c ssl=on \
             -c "ssl_cert_file=${POSTGRESQL_TLS_CERT_FILE}" \
             -c "ssl_key_file=${POSTGRESQL_TLS_KEY_FILE}" \
-            -c ssl_min_protocol_version=TLSv1.2 \
-            -c ssl_max_protocol_version=TLSv1.3
+            -c "ssl_min_protocol_version=${crypto_min}" \
+            -c "ssl_max_protocol_version=${crypto_max}" \
+            -c "ssl_groups=${crypto_groups}" \
+            -c "ssl_tls13_ciphers=${crypto_suites}" \
+            -c "ssl_ciphers=${crypto_legacy}" \
+            -c ssl_prefer_server_ciphers=on
     else
         set -- "$@" -c ssl=off
     fi
