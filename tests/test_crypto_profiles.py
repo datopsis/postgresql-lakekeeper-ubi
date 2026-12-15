@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tls_wire import server_hello
+from tls_wire import HELLO_RETRY_RANDOM, server_hello
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,10 +61,12 @@ class CryptoProfilesTests(unittest.TestCase):
 
 class ServerHelloTests(unittest.TestCase):
     @staticmethod
-    def wire(group=0x11EC, version=b'\x03\x04'):
+    def wire(group=0x11EC, version=b'\x03\x04', retry=False):
         share = group.to_bytes(2, 'big') + b'\x00\x01K'
+        if retry:
+            share = share[:2]
         extensions = b'\x00\x2b\x00\x02' + version + b'\x00\x33' + len(share).to_bytes(2, 'big') + share
-        hello = b'\x03\x03' + bytes(32) + b'\x00\x13\x02\x00' + len(extensions).to_bytes(2, 'big') + extensions
+        hello = b'\x03\x03' + (HELLO_RETRY_RANDOM if retry else bytes(32)) + b'\x00\x13\x02\x00' + len(extensions).to_bytes(2, 'big') + extensions
         handshake = b'\x02' + len(hello).to_bytes(3, 'big') + hello
         return b'S\x16\x03\x03' + len(handshake).to_bytes(2, 'big') + handshake
 
@@ -81,6 +83,14 @@ class ServerHelloTests(unittest.TestCase):
                                     for part in (handshake[:10], handshake[10:]))
         self.assertEqual(server_hello(fragmented), selected)
         self.assertEqual(server_hello(self.wire(29))['group'], 'X25519')
+
+    def test_retry_is_not_negotiation_evidence(self):
+        retry = self.wire(29, retry=True)
+        self.assertIsNone(server_hello(retry))
+        ccs = b'\x14\x03\x03\x00\x01\x01'
+        selected = server_hello(retry + ccs + self.wire(29)[1:])
+        self.assertEqual(selected['group'], 'X25519')
+        self.assertEqual(selected['handshake'], 'fresh ServerHello after HRR')
 
     def test_unknown_group_and_old_protocol_fail(self):
         with self.assertRaises(KeyError):

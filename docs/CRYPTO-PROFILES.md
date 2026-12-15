@@ -57,7 +57,11 @@ again after removing the opt-in. Compose deliberately has no legacy opt-in.
 ## Evidence and limits
 
 The existing native amd64/arm64 TLS jobs exercise both profiles with real image
-psql/libpq using verify-full and fresh connections. A test-only host relay binds
+psql/libpq using verify-full and fresh connections. The client explicitly loads
+a profile-rendered OpenSSL configuration too; the server cannot select a group
+that the client does not offer. Initial CI on both CPUs measured X25519 with
+stock UBI client policy despite OpenSSL 3.5.10 and a hybrid-preferring server.
+That unconfigured-client result is classical fallback, not hybrid evidence. A test-only host relay binds
 the isolated CI bridge gateway on port 5432 and forwards one connection
 unchanged. It decodes only the public ServerHello (maximum 64 KiB), including
 selected key_share, supported_version and cipher. It retains only those fields,
@@ -81,3 +85,12 @@ Follow-up in `lakehouse-integration/docs/diagrams/`: update `pq-target` and
 libpq evidence and retaining the SQLx provider/group residual. This PR changes
 only this image repository, leaving the integration diagrams and sibling image
 for their separately scoped PRs.
+
+For a libpq application using OpenSSL, supply an `OPENSSL_CONF` file with
+`openssl_conf` → `ssl_conf` → `system_default` sections selecting `Groups`,
+`MinProtocol`, `MaxProtocol`, `Ciphersuites` and `CipherString` from the chosen
+registry row. Preserve application-specific provider/trust configuration; test
+the actual client. The qualification harness renders these fields into separate
+read-only client configs. Keep `sslmode=verify-full` and an explicit CA/hostname
+on the connection URL. This does not configure non-OpenSSL clients such as
+Lakekeeper SQLx/rustls.

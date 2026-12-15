@@ -10,6 +10,7 @@ import socket
 
 
 GROUPS = {0x11EC: 'X25519MLKEM768', 29: 'X25519', 23: 'prime256v1'}
+HELLO_RETRY_RANDOM = bytes.fromhex('cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c')
 CIPHERS = {0x1301: 'TLS_AES_128_GCM_SHA256', 0x1302: 'TLS_AES_256_GCM_SHA384',
            0x1303: 'TLS_CHACHA20_POLY1305_SHA256'}
 
@@ -21,11 +22,16 @@ def server_hello(wire):
     assert wire[0:1] == b'S', 'PostgreSQL did not accept SSLRequest'
     offset = 1
     handshake = bytearray()
+    retried = False
     while offset + 5 <= len(wire):
         kind = wire[offset]
         size = int.from_bytes(wire[offset + 3:offset + 5], 'big')
         if offset + 5 + size > len(wire):
             return None
+        if kind == 20:
+            assert wire[offset + 5:offset + 5 + size] == b'\x01', 'invalid compatibility CCS'
+            offset += 5 + size
+            continue
         assert kind == 22, 'expected plaintext handshake'
         handshake.extend(wire[offset + 5:offset + 5 + size])
         offset += 5 + size
@@ -52,9 +58,15 @@ def server_hello(wire):
             pos += 4 + length
         assert extensions.get(43) == b'\x03\x04', 'expected negotiated TLS 1.3'
         share = extensions[51]
+        if hello[2:34] == HELLO_RETRY_RANDOM:
+            assert not retried and len(share) == 2, 'invalid HelloRetryRequest'
+            retried = True
+            handshake = handshake[4 + len(hello):]
+            continue
         assert len(share) > 4 and len(share) == 4 + int.from_bytes(share[2:4], 'big'), 'missing fresh key share'
         return {'protocol': 'TLSv1.3', 'group': GROUPS[int.from_bytes(share[:2], 'big')],
-                'cipher': CIPHERS[cipher], 'handshake': 'fresh ServerHello'}
+                'cipher': CIPHERS[cipher],
+                'handshake': 'fresh ServerHello after HRR' if retried else 'fresh ServerHello'}
     return None
 
 

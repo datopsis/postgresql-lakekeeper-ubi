@@ -49,6 +49,7 @@ class Profile:
         self.network = self.prefix + '-net'
         self.volumes = [self.prefix + suffix for suffix in ('-data', '-server-tls', '-client-tls')]
         self.password = secrets.token_hex(24)
+        self.client_policy = '/run/tls/hybrid-pq.cnf'
         self.rows = []
         self.created_containers = set()
         self.created_volumes = []
@@ -116,7 +117,8 @@ class Profile:
 
     def query(self, connection=None, sql='SELECT 1', plaintext_probe=False):
         connection = validate_url(connection or url(), plaintext_probe)
-        return self.run('exec', self.client, 'psql', '-XwqAt', connection,
+        return self.run('exec', '--env', 'OPENSSL_CONF=' + self.client_policy, self.client,
+                        'psql', '-XwqAt', connection,
                         '-v', 'ON_ERROR_STOP=1', '-c', sql, check=False)
 
     def control(self, connection=None):
@@ -213,6 +215,15 @@ class Profile:
 
     def execute(self):
         self.report['certificates'] = generate(self.directory)
+        # UBI's stock client policy can omit hybrid groups even with OpenSSL 3.5.
+        # Qualify explicit client policies, resolved from the same profile registry.
+        for line in (ROOT / 'container/crypto-profiles.conf').read_text().splitlines():
+            if line and not line.startswith('#'):
+                name, minimum, maximum, groups, suites, legacy = line.split('|')
+                config = ('openssl_conf = init\n[init]\nssl_conf = ssl\n[ssl]\nsystem_default = policy\n'
+                          f'[policy]\nGroups = {groups}\nMinProtocol = {minimum}\nMaxProtocol = {maximum}\n'
+                          f'Ciphersuites = {suites}\nCipherString = {legacy}\n')
+                (self.directory / 'client' / (name + '.cnf')).write_text(config)
         for name in self.report['certificates']:
             (self.directory / name / 'password').write_text(self.password)
         (self.directory / 'client' / 'pgpass').write_text(f'*:5432:lakekeeper:postgres:{self.password}\n')
@@ -228,7 +239,7 @@ class Profile:
         self.stage(self.directory / 'client', self.volumes[2])
         self.run('run', '-d', '--name', self.client, '--network', self.network, *self.hardened(),
                  '--mount', f'type=volume,src={self.volumes[2]},dst=/run/tls,readonly',
-                 '--env', 'PGPASSFILE=/run/tls/pgpass', '--entrypoint', 'sleep', self.image, 'infinity')
+                 '--env', 'PGPASSFILE=/run/tls/pgpass', '--env', 'OPENSSL_CONF=' + self.client_policy, '--entrypoint', 'sleep', self.image, 'infinity')
         self.created_containers.add(self.client)
         self.start()
         self.ready()
@@ -266,7 +277,7 @@ class Profile:
         assert selected['group'] == expected_group, selected
         # OpenSSL TLS 1.3 and PostgreSQL use the same IANA cipher spelling.
         assert result.stdout.strip() == selected['protocol'] + '|' + selected['cipher']
-        self.rows.append({'client': 'image psql/libpq verify-full', 'case': profile, 'listener': 'postgres:5432',
+        self.rows.append({'client': 'image psql/libpq verify-full', 'client_policy': self.client_policy, 'case': profile, 'listener': 'postgres:5432',
                           'relay': f"{network['Gateway']}:{port}",
                           'result': 'passed', **selected})
         print(f"TLS PASS {profile}: psql negotiated {selected}", flush=True)
@@ -275,7 +286,7 @@ class Profile:
                 '-verify_return_error', '-tls1_3', '-brief']
         if offered:
             args += ['-groups', offered]
-        probe = self.run('exec', '-i', self.client, *args, check=False)
+        probe = self.run('exec', '-i', '--env', 'OPENSSL_CONF=' + self.client_policy, self.client, *args, check=False)
         output = probe.stdout + probe.stderr
         assert probe.returncode == 0 and 'TLSv1.3' in output and expected_group in output, output
         self.rows.append({'client': 'image openssl s_client -starttls postgres verify_hostname',
@@ -295,23 +306,12 @@ class Profile:
         self.negotiated('hybrid-pq-default', 'X25519MLKEM768', 'X25519MLKEM768')
         tls12 = url(ssl_min_protocol_version='TLSv1.2', ssl_max_protocol_version='TLSv1.2')
         self.client_negative('TLS1.2-default-refused', tls12, r'protocol version')
-        # Restrict the real libpq client through its OpenSSL configuration.
-        config = ('openssl_conf = init\n[init]\nssl_conf = ssl\n[ssl]\nsystem_default = policy\n'
-                  '[policy]\nGroups = X25519\nMinProtocol = TLSv1.3\n')
-        self.run('exec', self.client, 'sh', '-c', 'printf "%s" "$1" > /tmp/classical.cnf', 'sh', config)
-        # Every query opens a new connection; env is scoped to the client container exec.
-        original_query = self.query
-
-        def classical_query(connection=None, sql='SELECT 1', plaintext_probe=False):
-            return self.run('exec', '--env', 'OPENSSL_CONF=/tmp/classical.cnf', self.client,
-                            'psql', '-XwqAt', validate_url(connection or url(), plaintext_probe),
-                            '-v', 'ON_ERROR_STOP=1', '-c', sql, check=False)
-
-        self.query = classical_query
+        # Restrict the real client to the explicit classical profile for fallback.
+        self.client_policy = '/run/tls/classical-compat.cnf'
         try:
             self.negotiated('hybrid-pq-classical-fallback', 'X25519', 'X25519')
         finally:
-            self.query = original_query
+            self.client_policy = '/run/tls/hybrid-pq.cnf'
         for profile in ('classical-compat', 'hybrid-pq'):
             self.run('stop', self.server)
             self.start(profile)
