@@ -12,6 +12,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from tls_pki import generate
+from tls_wire import observe
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +35,7 @@ def validate_url(url, plaintext_probe=False):
 def url(host='postgres', ca='trusted', **options):
     return validate_url(f'postgresql://postgres@{host}:5432/lakekeeper?' + urlencode({
         'sslmode': 'verify-full', 'sslrootcert': f'/run/tls/{ca}.crt',
-        'connect_timeout': '3', **options}))
+        'connect_timeout': '3', 'ssl_min_protocol_version': 'TLSv1.3', **options}))
 
 
 class Profile:
@@ -48,11 +49,12 @@ class Profile:
         self.network = self.prefix + '-net'
         self.volumes = [self.prefix + suffix for suffix in ('-data', '-server-tls', '-client-tls')]
         self.password = secrets.token_hex(24)
+        self.client_policy = '/run/tls/hybrid-pq.cnf'
         self.rows = []
         self.created_containers = set()
         self.created_volumes = []
         self.created_network = False
-        self.report = {'revision': os.environ.get('GITHUB_SHA', 'local'), 'scope': 'Phase A item 1; psql/libpq, not Lakekeeper SQLx',
+        self.report = {'revision': os.environ.get('GITHUB_SHA', 'local'), 'scope': 'PQ Step 1 and Phase A identity; psql/libpq, not Lakekeeper SQLx',
                        'image': self.image, 'coverage': self.rows, 'complete': False}
 
     def command(self, *args, check=True):
@@ -90,8 +92,11 @@ class Profile:
     def select(self, leaf):
         self.stage(self.directory / leaf, self.volumes[1])
 
-    def start(self):
+    def start(self, profile=None, legacy=False):
         self.run('rm', '-f', self.server, check=False)
+        policy = ['--env', 'POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS=' + str(legacy).lower()]
+        if profile is not None:
+            policy += ['--env', 'POSTGRESQL_CRYPTO_PROFILE=' + profile]
         self.run('run', '-d', '--name', self.server, '--network', self.network,
                  '--network-alias', 'postgres', '--network-alias', 'alias', *self.hardened(),
                  '--mount', f'type=volume,src={self.volumes[0]},dst=/var/lib/pgsql',
@@ -99,7 +104,7 @@ class Profile:
                  '--env', 'POSTGRES_DB=lakekeeper',
                  '--env', 'POSTGRES_PASSWORD_FILE=/run/tls/password',
                  '--env', 'POSTGRESQL_TLS_CERT_FILE=/run/tls/server.crt',
-                 '--env', 'POSTGRESQL_TLS_KEY_FILE=/run/tls/server.key', self.image)
+                 '--env', 'POSTGRESQL_TLS_KEY_FILE=/run/tls/server.key', *policy, self.image)
         self.created_containers.add(self.server)
 
     def ready(self):
@@ -112,7 +117,8 @@ class Profile:
 
     def query(self, connection=None, sql='SELECT 1', plaintext_probe=False):
         connection = validate_url(connection or url(), plaintext_probe)
-        return self.run('exec', self.client, 'psql', '-XwqAt', connection,
+        return self.run('exec', '--env', 'OPENSSL_CONF=' + self.client_policy, self.client,
+                        'psql', '-XwqAt', connection,
                         '-v', 'ON_ERROR_STOP=1', '-c', sql, check=False)
 
     def control(self, connection=None):
@@ -186,7 +192,7 @@ class Profile:
         assert self.run('exec', self.client, 'test', '-S', '/tmp/.s.PGSQL.5432', check=False).returncode != 0
         settings = self.query(sql="SELECT name,setting FROM pg_settings WHERE name IN ('ssl','ssl_min_protocol_version','ssl_max_protocol_version','ssl_cert_file','ssl_key_file','port','unix_socket_directories') ORDER BY name")
         parsed = dict(line.split('|', 1) for line in settings.stdout.splitlines())
-        assert parsed == {'ssl': 'on', 'ssl_min_protocol_version': 'TLSv1.2', 'ssl_max_protocol_version': 'TLSv1.3',
+        assert parsed == {'ssl': 'on', 'ssl_min_protocol_version': 'TLSv1.3', 'ssl_max_protocol_version': 'TLSv1.3',
                           'ssl_cert_file': '/run/tls/server.crt', 'ssl_key_file': '/run/tls/server.key',
                           'port': '5432', 'unix_socket_directories': '/tmp'}
         hba = self.query(sql="SELECT type,address,auth_method FROM pg_hba_file_rules ORDER BY rule_number")
@@ -209,6 +215,15 @@ class Profile:
 
     def execute(self):
         self.report['certificates'] = generate(self.directory)
+        # UBI's stock client policy can omit hybrid groups even with OpenSSL 3.5.
+        # Qualify explicit client policies, resolved from the same profile registry.
+        for line in (ROOT / 'container/crypto-profiles.conf').read_text().splitlines():
+            if line and not line.startswith('#'):
+                name, minimum, maximum, groups, suites, legacy = line.split('|')
+                config = ('openssl_conf = init\n[init]\nssl_conf = ssl\n[ssl]\nsystem_default = policy\n'
+                          f'[policy]\nGroups = {groups}\nMinProtocol = {minimum}\nMaxProtocol = {maximum}\n'
+                          f'Ciphersuites = {suites}\nCipherString = {legacy}\n')
+                (self.directory / 'client' / (name + '.cnf')).write_text(config)
         for name in self.report['certificates']:
             (self.directory / name / 'password').write_text(self.password)
         (self.directory / 'client' / 'pgpass').write_text(f'*:5432:lakekeeper:postgres:{self.password}\n')
@@ -224,7 +239,7 @@ class Profile:
         self.stage(self.directory / 'client', self.volumes[2])
         self.run('run', '-d', '--name', self.client, '--network', self.network, *self.hardened(),
                  '--mount', f'type=volume,src={self.volumes[2]},dst=/run/tls,readonly',
-                 '--env', 'PGPASSFILE=/run/tls/pgpass', '--entrypoint', 'sleep', self.image, 'infinity')
+                 '--env', 'PGPASSFILE=/run/tls/pgpass', '--env', 'OPENSSL_CONF=' + self.client_policy, '--entrypoint', 'sleep', self.image, 'infinity')
         self.created_containers.add(self.client)
         self.start()
         self.ready()
@@ -233,8 +248,7 @@ class Profile:
         self.report['image_id'] = json.loads(self.run('image', 'inspect', self.image).stdout)[0]['Id']
         self.report['client_version'] = self.run('exec', self.client, 'psql', '--version').stdout.strip()
         self.inspect()
-        for version in ('TLSv1.2', 'TLSv1.3'):
-            assert self.control(url(ssl_min_protocol_version=version, ssl_max_protocol_version=version)) == 'true|' + version
+        self.crypto_contract()
         self.plaintext()
         for case, connection, oracle in (
             ('wrong-client-ca', url(ca='unrelated'), r'certificate verify failed'),
@@ -252,6 +266,103 @@ class Profile:
         self.fail_closed()
         self.inspect()
         self.report['complete'] = True
+
+    def negotiated(self, profile, expected_group, offered=None):
+        network = json.loads(self.run('inspect', self.server).stdout)[0]['NetworkSettings']['Networks'][self.network]
+        with observe(network['Gateway'], network['IPAddress']) as (port, future):
+            result = self.query(url(hostaddr=network['Gateway']),
+                                "SELECT version,cipher FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
+            assert result.returncode == 0, 'verify-full libpq negotiation failed'
+            selected = future.result(timeout=20)
+        assert selected['group'] == expected_group, selected
+        # OpenSSL TLS 1.3 and PostgreSQL use the same IANA cipher spelling.
+        assert result.stdout.strip() == selected['protocol'] + '|' + selected['cipher']
+        self.rows.append({'client': 'image psql/libpq verify-full', 'client_policy': self.client_policy, 'case': profile, 'listener': 'postgres:5432',
+                          'relay': f"{network['Gateway']}:{port}",
+                          'result': 'passed', **selected})
+        print(f"TLS PASS {profile}: psql negotiated {selected}", flush=True)
+        args = ['openssl', 's_client', '-starttls', 'postgres', '-connect', 'postgres:5432',
+                '-CAfile', '/run/tls/trusted.crt', '-verify_hostname', 'postgres',
+                '-verify_return_error', '-tls1_3', '-brief']
+        if offered:
+            args += ['-groups', offered]
+        probe = self.run('exec', '-i', '--env', 'OPENSSL_CONF=' + self.client_policy, self.client, *args, check=False)
+        output = probe.stdout + probe.stderr
+        assert probe.returncode == 0 and 'TLSv1.3' in output and expected_group in output, output
+        self.rows.append({'client': 'image openssl s_client -starttls postgres verify_hostname',
+                          'case': profile, 'result': 'passed', 'negotiated': output.strip()})
+
+    def crypto_contract(self):
+        registry = (ROOT / 'container/crypto-profiles.conf').read_bytes()
+        import hashlib
+        self.report['profile_digest'] = hashlib.sha256(registry).hexdigest()
+        self.report['openssl'] = self.run('exec', self.client, 'openssl', 'version', '-a').stdout.strip()
+        expected = {}
+        for line in registry.decode().splitlines():
+            if line and not line.startswith('#'):
+                name, minimum, maximum, groups, suites, legacy = line.split('|')
+                expected[name] = {'ssl_min_protocol_version': minimum, 'ssl_max_protocol_version': maximum,
+                                  'ssl_groups': groups, 'ssl_tls13_ciphers': suites, 'ssl_ciphers': legacy}
+        self.negotiated('hybrid-pq-default', 'X25519MLKEM768', 'X25519MLKEM768')
+        tls12 = url(ssl_min_protocol_version='TLSv1.2', ssl_max_protocol_version='TLSv1.2')
+        self.client_negative('TLS1.2-default-refused', tls12, r'protocol version')
+        # Restrict the real client to the explicit classical profile for fallback.
+        self.client_policy = '/run/tls/classical-compat.cnf'
+        try:
+            self.negotiated('hybrid-pq-classical-fallback', 'X25519', 'X25519')
+        finally:
+            self.client_policy = '/run/tls/hybrid-pq.cnf'
+        for profile in ('classical-compat', 'hybrid-pq'):
+            self.run('stop', self.server)
+            self.start(profile)
+            self.ready()
+            settings = self.query(sql="SELECT name,setting FROM pg_settings WHERE name IN ('ssl_min_protocol_version','ssl_max_protocol_version','ssl_groups','ssl_tls13_ciphers','ssl_ciphers')")
+            actual = dict(line.split('|', 1) for line in settings.stdout.splitlines())
+            assert actual == expected[profile], actual
+            logs = self.run('logs', self.server)
+            startup = logs.stdout + logs.stderr
+            for field in ('profile=' + profile, 'digest=' + self.report['profile_digest'],
+                          'groups=' + actual['ssl_groups'], 'min=TLSv1.3 max=TLSv1.3'):
+                assert field in startup, 'missing startup policy evidence: ' + field
+            self.report.setdefault('crypto_settings', {})[profile] = actual
+            group = 'X25519' if profile == 'classical-compat' else 'X25519MLKEM768'
+            self.negotiated(profile + '-restart', group)
+            if profile == 'classical-compat':
+                rejected = self.run('exec', self.client, 'openssl', 's_client', '-starttls', 'postgres',
+                                    '-connect', 'postgres:5432', '-CAfile', '/run/tls/trusted.crt',
+                                    '-verify_hostname', 'postgres', '-verify_return_error',
+                                    '-tls1_3', '-groups', 'X25519MLKEM768', check=False)
+                assert rejected.returncode != 0 and 'handshake failure' in rejected.stderr.lower()
+                self.rows.append({'case': 'classical-compat-excludes-MLKEM', 'result': 'rejected'})
+        # This isolated instance represents a dedicated outside-only listener.
+        self.run('stop', self.server)
+        self.start(legacy=True)
+        self.ready()
+        assert self.control(tls12) == 'true|TLSv1.2'
+        legacy = self.query(tls12, "SELECT version,cipher FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
+        version, cipher = legacy.stdout.strip().split('|')
+        assert cipher in expected['hybrid-pq']['ssl_ciphers'].split(':')
+        self.rows.append({'case': 'outside-only-explicit-TLS1.2', 'result': 'passed',
+                          'protocol': version, 'cipher': cipher})
+        self.run('stop', self.server)
+        self.start()
+        self.ready()
+        self.client_negative('TLS1.2-refused-after-opt-in-removed', tls12, r'protocol version')
+        for profile in ('unknown', '', 'cnsa2'):
+            self.run('stop', self.server)
+            self.start(profile)
+            for _ in range(30):
+                state = json.loads(self.run('inspect', self.server).stdout)[0]['State']
+                if not state['Running']:
+                    break
+                time.sleep(1)
+            assert not state['Running'] and state['ExitCode'] != 0
+            logs = self.run('logs', self.server)
+            assert 'unknown or unavailable crypto profile' in logs.stdout + logs.stderr
+            assert self.query().returncode != 0
+            self.rows.append({'case': 'invalid-profile-' + repr(profile), 'result': 'refused startup'})
+        self.start()
+        self.ready()
 
     def fingerprint(self):
         # Strict verification even for inspection: never a verification-off diagnostic.

@@ -53,3 +53,11 @@ ARM64 release-2 source exists only there; inputs/rendering and image labels
 support an exact native RPM-release override. The sibling needs the same
 packaging correction when adopting architecture-specific rebuilds, in a separate
 owner-scoped change. Its repository and support contract remain unchanged.
+
+PQ Step 1 changes the shared TLS entrypoint design: named profile selection,
+TLS 1.3 minimum, profile-rendered groups/suites and an explicit outside-only
+legacy exception. The baseline sibling at 9b3190d4d3bccbd54d2f4965252762083f3ebeb7
+has the same TLS 1.2/default-group issue; equivalent behavior belongs in the
+owner's separately scoped postgresql-ubi PQ PR. No sibling support-contract
+change or runtime dependency is introduced. See [crypto profiles](CRYPTO-PROFILES.md)
+for local architecture and integration-diagram follow-up.

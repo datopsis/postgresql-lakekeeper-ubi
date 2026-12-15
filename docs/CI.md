@@ -93,3 +93,9 @@ one. Acquisition then fails (for example, HTTP 404), and main CI stays broken
 until the PostgreSQL inputs and both native locks are refreshed through the
 normal candidate workflow and native CI passes. Never bypass hash, signature
 or vulnerability checks to recover. Any mirror or cache is an owner decision.
+
+PQ Step 1 extends those same native TLS jobs, without new image builds or gates.
+See [crypto profiles](CRYPTO-PROFILES.md#evidence-and-limits) for fresh libpq
+ServerHello observation, independent verified OpenSSL probes, profile switches,
+TLS 1.2 rejection/explicit acceptance and fail-closed profile validation.
+All results remain in the existing per-architecture TLS coverage artifact.

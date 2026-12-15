@@ -66,7 +66,11 @@ reinitialized: changing `POSTGRES_DB` on restart does not create a database.
 Network authentication is SCRAM-SHA-256 over TLS. Clients use `postgres` as
 the verified DNS name, `sslmode=verify-full`, and their own read-only CA mount.
 The alias resolves inside `lakekeeper-metadata`; host clients must provision
-matching DNS for the published loopback port. The TLS profile rejects plaintext
+matching DNS for the published loopback port. The default `hybrid-pq` crypto profile requires TLS 1.3, prefers
+X25519MLKEM768 and permits explicit X25519/P-256 fallback. Select
+`POSTGRESQL_CRYPTO_PROFILE=classical-compat` for classical TLS 1.3 only.
+See [crypto profiles and outside-only legacy opt-in](docs/CRYPTO-PROFILES.md).
+The TLS profile rejects plaintext
 TCP; client-certificate auth is outside this profile. PostgreSQL runs as `26:0`,
 with no privilege transition, package manager,
 or writable root requirement. Arbitrary nonzero UIDs in GID 0 use `nss_wrapper`.

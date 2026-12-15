@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add default `hybrid-pq` and selectable `classical-compat` crypto profiles,
+  TLS 1.3 defaults, validated groups/ciphers, startup policy logs and an explicit
+  outside-only TLS 1.2 exception. Extend native TLS evidence with real verify-full
+  libpq ServerHello group observation and verified PostgreSQL OpenSSL probes.
+- Restrict artifact retries to transient errors, 429 and 5xx; add mocked tests
+  for bounded backoff and size/SHA-256 verification.
+
 - Refresh both native UBI RPM locks for glibc and OpenSSL security fixes,
   together with available dbus, expat, krb5, zstd and systemd updates;
   preserve the committed base pins and PostgreSQL packages.

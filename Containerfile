@@ -90,6 +90,8 @@ LABEL org.opencontainers.image.title="PostgreSQL for Lakekeeper on Red Hat UBI 9
 COPY --from=builder /final/ /
 COPY --chown=0:0 --chmod=0755 container/entrypoint.sh /usr/local/bin/postgresql-entrypoint
 
+COPY --chown=0:0 --chmod=0644 container/crypto-profile.sh container/crypto-profiles.conf /usr/local/share/postgresql/
+
 COPY --chown=0:0 --chmod=0644 init/lakekeeper-extensions.sql /usr/share/lakekeeper/init.sql
 
 ENV LANG="C.UTF-8" \
