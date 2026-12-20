@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refresh both native UBI RPM locks: expat to `2.5.0-9.el9_9.11`,
+  glibc/common/minimal-langpack to `2.34-290.el9_9.3`, and libxml2 to
+  `2.9.13-18.el9_9.2`; retain base pins and PostgreSQL packages.
+
 - Add default `hybrid-pq` and selectable `classical-compat` crypto profiles,
   TLS 1.3 defaults, validated groups/ciphers, startup policy logs and an explicit
   outside-only TLS 1.2 exception. Extend native TLS evidence with real verify-full
