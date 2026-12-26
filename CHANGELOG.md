@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refresh both native UBI RPM locks: shadow-utils to `2:4.9-17.el9_9.1`
+  and systemd/libs/pam/rpm-macros to `252-79.el9_9.4`; retain the fixed
+  glibc `2.34-290.el9_9.3`, base pins and PostgreSQL packages.
+
 - Refresh both native UBI RPM locks: expat to `2.5.0-9.el9_9.11`,
   glibc/common/minimal-langpack to `2.34-290.el9_9.3`, and libxml2 to
   `2.9.13-18.el9_9.2`; retain base pins and PostgreSQL packages.
